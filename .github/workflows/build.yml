@@ -1,0 +1,83 @@
+name: Build StreamStudio Unsigned IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unzip source
+        run: |
+          unzip -o StreamStudio-source.zip
+          ls -la
+
+      - name: Select latest Xcode
+        run: |
+          ls /Applications | grep Xcode || true
+          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$LATEST_XCODE" ]; then sudo xcode-select -s "$LATEST_XCODE"; fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: |
+          cd apple_app
+          xcodegen generate
+          ls -la
+
+      - name: Build unsigned app
+        run: |
+          set -o pipefail
+          cd apple_app
+          xcodebuild \
+            -project StreamApple.xcodeproj \
+            -scheme StreamApple-iOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ../build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build 2>&1 | tee ../build-full.log
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamStudio-build-log
+          path: build-full.log
+
+      - name: Package IPA
+        run: |
+          APP_PATH=$(find build/Build/Products -name "*.app" -type d | head -1)
+          echo "App: $APP_PATH"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP_PATH/Info.plist"
+          mkdir -p Payload
+          cp -r "$APP_PATH" Payload/
+          zip -r StreamStudio-unsigned.ipa Payload
+          ls -la StreamStudio-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamStudio-unsigned-ipa
+          path: StreamStudio-unsigned.ipa
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0
+          name: StreamStudio v1.0 (unsigned)
+          files: StreamStudio-unsigned.ipa
